@@ -63,8 +63,8 @@ Every problem we ever had is one of these checks now, with [a test](../test/skil
 
 A build for TestFlight or Google Play starts only when the parts you picked are done, so that one build is enough:
 
-- **Security audit**, with Cloudflare's security-audit skill
-- **Store rules**, with three skills that know why Apple refuses apps, and Apple's rules of today
+- **Security audit** of your app and its server
+- **Store rules:** why Apple refuses apps, checked against Apple's rules of today
 - **iOS and Xcode versions:** will it open on the newest iPhones? An app can build, upload and work on your phone, and still close at once on iOS 27. The skill sees that before the build and picks the right Xcode. It can also open your app on iOS 18, 26 and 27 and send you a picture of each
 - **Tests, code analysis and a scan**, by script
 - **A try-out** on an iPhone and an iPad simulator: fresh install, permissions refused, dark mode, large text. You get the pictures, and it says which iOS version it used
