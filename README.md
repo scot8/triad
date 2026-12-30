@@ -2,6 +2,8 @@
 
 **Get your iPhone and Android app into the stores from any computer. No Mac, no iPhone.**
 
+**About 40 to 55 iPhone builds a month for free**, using GitHub and Codemagic together. [How that adds up](#free-builds-every-month)
+
 ![License: MIT](https://img.shields.io/badge/license-MIT-green) ![For Claude Code](https://img.shields.io/badge/for-Claude%20Code-orange) ![iOS and Android](https://img.shields.io/badge/iOS%20%2B%20Android-supported-blue)
 
 A [Claude Code](https://claude.com/claude-code) skill. You say what you want, Claude does the work.
