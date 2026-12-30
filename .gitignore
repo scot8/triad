@@ -1,0 +1,18 @@
+# signing keys
+*.p8
+*.p12
+*.pem
+*.jks
+*.keystore
+*.mobileprovision
+key.properties
+codemagic_token
+.DS_Store
+
+# results of checks and builds on this computer
+.launch/*
+!.launch/simulator_review.*
+!.launch/try-ios.sh
+!.launch/open-ios.sh
+.cache/
+__pycache__/
