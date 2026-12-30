@@ -1,0 +1,115 @@
+# Example. Change: My App, my_app and com.yourname.app, and the Flutter version.
+# Builds My App on Codemagic's Macs. No Mac needed on your side.
+# No secrets in here: only the names of things saved in Codemagic.
+workflows:
+  # 1. Run this first. It needs no Apple key and proves that the app compiles.
+  ios-check:
+    name: My App - iOS compile check (unsigned)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.35.3
+      xcode: 26.6 # not newer: this app has the old start-up and would not open on iOS 27
+      cocoapods: default
+    scripts:
+      - name: Get packages
+        script: flutter pub get
+      - name: Analyze
+        script: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Test
+        script: if [ -d test ]; then flutter test; else echo "No tests"; fi
+      - name: Build iOS without signing
+        script: flutter build ios --release --no-codesign
+
+  # 2. Opens the app on an iPhone and an iPad simulator and takes pictures. Needs no Apple key either.
+  ios-try:
+    name: My App - iOS try-out on a simulator
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.35.3
+      xcode: 26.6 # not newer: this app has the old start-up and would not open on iOS 27
+      cocoapods: default
+    scripts:
+      - name: Get packages
+        script: flutter pub get
+      - name: Build for the simulator
+        # arm64 only: Xcode 27 with a Flutter before 3.44.8 fails when it builds for two kinds of Mac.
+        script: FLUTTER_XCODE_ARCHS=arm64 flutter build ios --simulator --debug
+      - name: Try the app like Apple's reviewer
+        script: |
+          bash .launch/try-ios.sh build/ios/iphonesimulator || CODE=$?
+          cd review && zip -qr ../ios-try.zip .
+          exit ${CODE:-0}
+    artifacts:
+      - ios-try.zip
+
+  # 3. Signs the app and sends it to TestFlight.
+  ios-testflight:
+    name: My App - iOS TestFlight
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      groups:
+        - my_app_signing # secrets: CERTIFICATE_PRIVATE_KEY and the three APP_STORE_CONNECT_ values
+      flutter: 3.35.3
+      xcode: 26.6 # not newer: this app has the old start-up and would not open on iOS 27
+      cocoapods: default
+    scripts:
+      - name: Get packages
+        script: flutter pub get
+      - name: Install pods
+        script: if [ -f ios/Podfile ]; then cd ios && pod install; else echo "No Podfile"; fi
+      - name: Set up code signing
+        script: |
+          app-store-connect fetch-signing-files com.yourname.app \
+            --type IOS_APP_STORE --create \
+            --certificate-key @env:CERTIFICATE_PRIVATE_KEY
+          keychain initialize
+          keychain add-certificates
+          xcode-project use-profiles
+      - name: Build ipa
+        script: |
+          flutter build ipa --release \
+            --build-number=$(( 0 + ($(date +%s) - 1735689600) / 10 )) \
+            --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        api_key: $APP_STORE_CONNECT_PRIVATE_KEY
+        key_id: $APP_STORE_CONNECT_KEY_IDENTIFIER
+        issuer_id: $APP_STORE_CONNECT_ISSUER_ID
+        submit_to_testflight: false # your own team needs no beta review; outside testers do
+
+  # 4. Builds the signed Android app bundle.
+  # Runs on the Mac on purpose: free personal minutes only cover mac_mini_m2.
+  android-release:
+    name: My App - Android release
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      groups:
+        - my_app_android # secrets: the upload key and its passwords
+      flutter: 3.35.3
+    scripts:
+      - name: Restore the upload key
+        script: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/upload.jks
+          echo "CM_KEYSTORE_PATH=/tmp/upload.jks" >> $CM_ENV
+      - name: Get packages
+        script: flutter pub get
+      - name: Set up signing
+        script: |
+          cat > android/key.properties <<EOF
+          storeFile=$CM_KEYSTORE_PATH
+          storePassword=$CM_KEYSTORE_PASSWORD
+          keyAlias=$CM_KEY_ALIAS
+          keyPassword=$CM_KEY_PASSWORD
+          EOF
+      - name: Build app bundle
+        script: |
+          flutter build appbundle --release \
+            --build-number=$(( 0 + ($(date +%s) - 1735689600) / 10 ))
+    artifacts:
+      - build/app/outputs/bundle/release/*.aab
