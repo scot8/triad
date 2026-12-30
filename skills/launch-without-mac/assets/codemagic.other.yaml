@@ -1,0 +1,183 @@
+# Builds __NAME__ on Codemagic's Macs. No Mac needed on your side.
+# No secrets in here: only the names of things saved in Codemagic.
+workflows:
+  # 1. Run this first. It needs no Apple key and proves that the app compiles.
+  ios-check:
+    name: __NAME__ - iOS compile check (unsigned)
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    environment:
+      #<define>
+      groups:
+        - __SLUG___config
+      #</define>
+      __ENV__
+      xcode: __XCODE__
+      cocoapods: default
+    scripts:
+      __SETUP_IOS__
+      __FIND__
+      - name: Build iOS without signing
+        script: |
+          xcodebuild build "-$XCODE_KIND" "$XCODE_PATH" -scheme "$XCODE_SCHEME" \
+            -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+
+  # 2. Opens the app on an iPhone and an iPad simulator and takes pictures. Needs no Apple key either.
+  ios-try:
+    name: __NAME__ - iOS try-out on a simulator
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    environment:
+      #<define>
+      groups:
+        - __SLUG___config
+      #</define>
+      __ENV__
+      xcode: __XCODE__
+      cocoapods: default
+    scripts:
+      __SETUP_IOS__
+      __FIND__
+      - name: Build for the simulator
+        script: |
+          xcodebuild build "-$XCODE_KIND" "$XCODE_PATH" -scheme "$XCODE_SCHEME" -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS=arm64 CODE_SIGN_IDENTITY=-
+      - name: Try the app like Apple's reviewer
+        script: |
+          bash .launch/try-ios.sh build/sim/Build/Products/Release-iphonesimulator || CODE=$?
+          cd review && zip -qr ../ios-try.zip .
+          exit ${CODE:-0}
+    artifacts:
+      - ios-try.zip
+
+  # 3. Signs the app and sends it to TestFlight.
+  ios-testflight:
+    name: __NAME__ - iOS TestFlight
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    #<push>
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: __BRANCH__
+          include: true
+          source: true
+      cancel_previous_builds: true
+    #</push>
+    #<website>
+    integrations:
+      app_store_connect: __SLUG___asc # Settings > Integrations > Developer Portal, same name
+    #</website>
+    environment:
+      groups:
+        #<website>
+        - __SLUG___signing # holds CERTIFICATE_PRIVATE_KEY (secret)
+        #</website>
+        #<api>
+        - __SLUG___signing # secrets: CERTIFICATE_PRIVATE_KEY and the three APP_STORE_CONNECT_ values
+        #</api>
+        #<define>
+        - __SLUG___config
+        #</define>
+      __ENV__
+      xcode: __XCODE__
+      cocoapods: default
+    scripts:
+      __SETUP_IOS__
+      __FIND__
+      - name: Set the build number
+        script: |
+          N=__BUILD__
+          echo "IOS_BUILD=$N" >> $CM_ENV
+          find __IOS__ -name Info.plist -not -path '*/Pods/*' -not -path '*/build/*' -not -path '*/node_modules/*' -not -path '*Tests/*' \
+            -exec /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $N" {} \;
+      - name: Set up code signing
+        script: |
+          app-store-connect fetch-signing-files __BUNDLE_ID__ \
+            --type IOS_APP_STORE --create \
+            --certificate-key @env:CERTIFICATE_PRIVATE_KEY
+          keychain initialize
+          keychain add-certificates
+          xcode-project use-profiles
+      - name: Build ipa
+        script: |
+          xcode-project build-ipa "--$XCODE_KIND" "$XCODE_PATH" --scheme "$XCODE_SCHEME" \
+            --archive-xcargs "COMPILER_INDEX_STORE_ENABLE=NO CURRENT_PROJECT_VERSION=$IOS_BUILD"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        #<website>
+        auth: integration
+        #</website>
+        #<api>
+        api_key: $APP_STORE_CONNECT_PRIVATE_KEY
+        key_id: $APP_STORE_CONNECT_KEY_IDENTIFIER
+        issuer_id: $APP_STORE_CONNECT_ISSUER_ID
+        #</api>
+        submit_to_testflight: false # your own team needs no beta review; outside testers do
+  #<android>
+
+  # 4. Builds the signed Android app bundle.
+  # Runs on the Mac on purpose: free personal minutes only cover mac_mini_m2.
+  android-release:
+    name: __NAME__ - Android release
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      #<website>
+      android_signing:
+        - __SLUG___keystore # Settings > Code signing identities > Android keystores, same name
+      #</website>
+      #<androidgroups>
+      groups:
+        #<api>
+        - __SLUG___android # secrets: the upload key and its passwords
+        #</api>
+        #<play>
+        - __SLUG___play # holds GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS (secret)
+        #</play>
+        #<define>
+        - __SLUG___config
+        #</define>
+      #</androidgroups>
+      java: __JAVA__
+      __ENV__
+    scripts:
+      #<api>
+      - name: Restore the upload key
+        script: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/upload.jks
+          echo "CM_KEYSTORE_PATH=/tmp/upload.jks" >> $CM_ENV
+      #</api>
+      __SETUP_ANDROID__
+      - name: Build app bundle
+        script: |
+          # Sets the version code from outside, so the project itself stays as it is.
+          cat > /tmp/version.gradle <<'EOF'
+          allprojects {
+            plugins.withId('com.android.application') {
+              androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+                variant.outputs.each { it.versionCode.set(System.getenv('ANDROID_BUILD').toInteger()) }
+              }
+            }
+          }
+          EOF
+          export ANDROID_BUILD=__BUILD__
+          cd __ANDROID__ && chmod +x gradlew && ./gradlew bundleRelease --init-script /tmp/version.gradle \
+            -Pandroid.injected.signing.store.file="$CM_KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$CM_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$CM_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$CM_KEY_PASSWORD"
+    artifacts:
+      - __AAB__
+    #<play>
+    publishing:
+      google_play:
+        credentials: $GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS
+        track: __TRACK__
+        submit_as_draft: true # you press the last button in Play Console
+    #</play>
+  #</android>
