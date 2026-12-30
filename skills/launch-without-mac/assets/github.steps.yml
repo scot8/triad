@@ -1,0 +1,52 @@
+#<SIGN>
+- name: Install the signing tools
+  # The same open-source tools Codemagic uses, so both services share one Apple certificate.
+  run: |
+    pipx install codemagic-cli-tools
+    ruby -e 'require "xcodeproj"' 2>/dev/null || gem install xcodeproj --no-document
+- name: Set up code signing
+  env:
+    CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERTIFICATE_PRIVATE_KEY }}
+    APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+    APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+    APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+  run: |
+    [ -n "$CERTIFICATE_PRIVATE_KEY" ] && [ -n "$APP_STORE_CONNECT_PRIVATE_KEY" ] || { echo "::error::The Apple keys are not saved here yet. Run github.mjs setup."; exit 1; }
+    app-store-connect fetch-signing-files __BUNDLE_ID__ \
+      --type IOS_APP_STORE --create \
+      --certificate-key @env:CERTIFICATE_PRIVATE_KEY
+    keychain initialize
+    keychain add-certificates
+    xcode-project use-profiles
+#</SIGN>
+#<UPLOAD>
+- name: Upload to TestFlight
+  env:
+    APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+    APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+    APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+  run: |
+    # Apple's upload tool sometimes does not start at the first call on a fresh Mac.
+    for i in 1 2 3 4 5; do xcrun altool --version && break; echo "The upload tool did not start, trying again"; sleep 15; done
+    app-store-connect publish --path 'build/ios/ipa/*.ipa'
+#</UPLOAD>
+#<AFTER_ANDROID>
+#<play>
+- name: Send it to Google Play as a draft
+  # You press the last button in Play Console.
+  env:
+    GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS }}
+  run: |
+    pipx install codemagic-cli-tools
+    google-play bundles publish --bundle "$(ls __AAB__ | head -1)" --track __TRACK__ --draft
+#</play>
+- name: Keep the app bundle
+  # Free accounts get 500 MB for files, so it is only kept for some days.
+  if: always()
+  continue-on-error: true
+  uses: actions/upload-artifact@v7
+  with:
+    name: android-app-bundle
+    path: __AAB__
+    retention-days: 5
+#</AFTER_ANDROID>
